@@ -5,7 +5,7 @@ module Fluent::Plugin
     class ParquetCompressor < Compressor
       S3Output.register_compressor("parquet", self)
 
-      config_section :compress, multi: false do
+      config_section :compress, param_name: :compress_config, multi: false do
         desc "parquet compression codec"
         config_param :parquet_compression_codec, :enum, list: [:uncompressed, :snappy, :gzip, :lzo, :brotli, :lz4, :zstd], default: :snappy
         desc "parquet file page size"
@@ -24,15 +24,15 @@ module Fluent::Plugin
         super
         check_command("columnify", "-h")
 
-        if [:lzo, :brotli, :lz4].include?(@compress.parquet_compression_codec)
-          raise Fluent::ConfigError, "unsupported compression codec: #{@compress.parquet_compression_codec}"
+        if [:lzo, :brotli, :lz4].include?(@compress_config.parquet_compression_codec)
+          raise Fluent::ConfigError, "unsupported compression codec: #{@compress_config.parquet_compression_codec}"
         end
 
-        @parquet_compression_codec = @compress.parquet_compression_codec.to_s.upcase
-        if @compress.record_type == :json
+        @parquet_compression_codec = @compress_config.parquet_compression_codec.to_s.upcase
+        if @compress_config.record_type == :json
           @record_type = :jsonl
         else
-          @record_type = @compress.record_type
+          @record_type = @compress_config.record_type
         end
       end
 
@@ -70,11 +70,11 @@ module Fluent::Plugin
       def columnify(src_path, dst_path)
         Open3.capture3("columnify",
                        "-parquetCompressionCodec", @parquet_compression_codec,
-                       "-parquetPageSize", @compress.parquet_page_size.to_s,
-                       "-parquetRowGroupSize", @compress.parquet_row_group_size.to_s,
+                       "-parquetPageSize", @compress_config.parquet_page_size.to_s,
+                       "-parquetRowGroupSize", @compress_config.parquet_row_group_size.to_s,
                        "-recordType", @record_type.to_s,
-                       "-schemaType", @compress.schema_type.to_s,
-                       "-schemaFile", @compress.schema_file,
+                       "-schemaType", @compress_config.schema_type.to_s,
+                       "-schemaFile", @compress_config.schema_file,
                        "-output", dst_path,
                        src_path)
       end
