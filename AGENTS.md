@@ -19,6 +19,7 @@ Some code exists in more than one place. For example, `out_s3.rb` and `in_s3.rb`
 - Run one file: `bundle exec ruby -Ilib -Itest test/test_out_s3.rb`. Add `-n test_name` to run only one test.
 - Unset `AWS_REGION` before you run the tests. It changes the default of `s3_region`, and some tests expect `us-east-1`.
 - Some credential tests in `test/test_out_s3.rb` connect to S3, so they fail in a sandbox without network access. If a test fails, check if it also fails on `master` before you change anything.
+- Do not run `test/test_out_s3.rb` twice at the same time. It writes to fixed paths such as `/tmp/s3-test.txt`, so the runs break each other and tests fail at random.
 - The `lzo` and `lzma2` tests of the input are pending when `lzop` or `xz` is not installed.
 - Do not invent parameters. Check the `config_param` and `config_section` declarations under `lib/`. If the documentation differs from the code, follow the code and report the difference.
 
