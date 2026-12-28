@@ -775,6 +775,38 @@ EOC
     FileUtils.rm_rf(buffer_path) if buffer_path
   end
 
+  def test_write_uploads_object_to_s3
+    config = CONFIG_TIME_SLICE.gsub(/check_object true/, "check_object false\n")
+    config = config.gsub(/check_bucket true/, "check_bucket false\n")
+    d = create_time_sliced_driver(config)
+
+    uploaded = nil
+    client = Aws::S3::Client.new(stub_responses: true, region: "us-east-1")
+    client.stub_responses(:put_object, lambda { |context|
+      body = context.params[:body]
+      uploaded = body.respond_to?(:read) ? body.read : body.to_s
+      {}
+    })
+    stub(Aws::S3::Client).new(anything).at_least(0) { client }
+
+    time = event_time("2011-01-02 13:14:15 UTC")
+    d.run(default_tag: "test") do
+      d.feed(time, {"a"=>1})
+      d.feed(time, {"a"=>2})
+    end
+
+    put = client.api_requests.find { |req| req[:operation_name] == :put_object }
+    assert_not_nil put, "expected a put_object request"
+    assert_equal "test_bucket", put[:params][:bucket]
+    assert_equal "log/events/ts=20110102-13/events_-#{Socket.gethostname}.gz", put[:params][:key]
+    assert_not_nil uploaded, "expected the object body to be read during put_object"
+    Zlib::GzipReader.new(StringIO.new(uploaded)).read.tap do |content|
+      assert_equal %[2011-01-02T13:14:15Z\ttest\t{"a":1}\n] +
+                   %[2011-01-02T13:14:15Z\ttest\t{"a":2}\n],
+                   content
+    end
+  end
+
   class MockResponse
     attr_reader :data
 
