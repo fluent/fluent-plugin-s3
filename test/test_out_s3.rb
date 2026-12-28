@@ -943,7 +943,9 @@ EOC
         role_session_name test_session
       </assume_role_credentials>
     ]
-    d = create_time_sliced_driver(config)
+    # Use create_driver because it sends no request to S3. When aws-sdk-core 3.276.0 or later
+    # signs a request, it calls Aws::Credentials.new, and the mock above rejects the call.
+    d = create_driver(config)
     assert_nothing_raised { d.run {} }
     client = d.instance.instance_variable_get(:@s3).client
     credentials = client.config.credentials
