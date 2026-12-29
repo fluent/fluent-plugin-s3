@@ -24,8 +24,8 @@ module Fluent::Plugin
         chunk.write_to(w)
         w.close
 
-        # We don't check the return code because we can't recover lzop failure.
-        system "lzop #{@command_parameter} -o #{tmp.path} #{w.path}"
+        res = system "lzop #{@command_parameter} -o #{tmp.path} #{w.path}"
+        raise "failed to execute lzop command. status = #{$?}" unless res
       ensure
         w.close rescue nil
         w.unlink rescue nil

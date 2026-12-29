@@ -722,6 +722,45 @@ EOC
     FileUtils.rm_f(s3_local_file_path) if s3_local_file_path
   end
 
+  data("lzma2" => ["lzma2", "xz"], "lzo" => ["lzo", "lzop"])
+  def test_retry_without_upload_when_command_fails(data)
+    store_as, command = data
+    config = CONFIG_TIME_SLICE.gsub(/check_object true/, "check_object false\n")
+    config = config.gsub(/check_bucket true/, "check_bucket false\n")
+
+    client = Aws::S3::Client.new(stub_responses: true, region: "us-east-1")
+    stub(Aws::S3::Client).new(anything) { client }
+
+    # xz and lzop may not be installed. Make the command fail only the first time
+    results = [false, true]
+    uploads_before_command = []
+    any_instance_of(Fluent::Plugin::S3Output::COMPRESSOR_REGISTRY.lookup(store_as)) do |klass|
+      stub(klass).check_command
+      stub(klass).system do
+        uploads_before_command << client.api_requests.size
+        results.shift
+      end
+    end
+
+    d = create_time_sliced_driver(config + "store_as #{store_as}\n")
+
+    d.instance.log.out.flush_logs = false
+    time = event_time("2011-01-02 13:14:15 UTC")
+    d.run(default_tag: "test", force_flush_retry: true) do
+      d.feed(time, {"a"=>1})
+    end
+    logs = d.instance.log.out.logs
+
+    assert_equal [0, 0], uploads_before_command
+    assert_equal [:put_object], client.api_requests.map {|req| req[:operation_name] }
+    assert_true logs.any? {|log| log.include?("failed to flush the buffer") && log.include?("failed to execute #{command} command") }
+  ensure
+    if d
+      d.instance.log.out.flush_logs = true
+      d.instance.log.out.reset
+    end
+  end
+
   data("gzip" => :gzip, "zstd" => :zstd)
   def test_compress_by_parquet_with_compressed_file_buffer(buffer_compress)
     pend "This test require Fluentd 1.19.0 or later which supports zstd buffer compressed." if buffer_compress == :zstd && Gem::Version.new(Fluent::VERSION) < Gem::Version.new('1.19.0')
