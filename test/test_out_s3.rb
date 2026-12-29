@@ -800,11 +800,9 @@ EOC
     assert_equal "test_bucket", put[:params][:bucket]
     assert_equal "log/events/ts=20110102-13/events_-#{Socket.gethostname}.gz", put[:params][:key]
     assert_not_nil uploaded, "expected the object body to be read during put_object"
-    Zlib::GzipReader.new(StringIO.new(uploaded)).read.tap do |content|
-      assert_equal %[2011-01-02T13:14:15Z\ttest\t{"a":1}\n] +
-                   %[2011-01-02T13:14:15Z\ttest\t{"a":2}\n],
-                   content
-    end
+    assert_equal %[2011-01-02T13:14:15Z\ttest\t{"a":1}\n] +
+                 %[2011-01-02T13:14:15Z\ttest\t{"a":2}\n],
+                 Zlib::GzipReader.zcat(StringIO.new(uploaded))
   end
 
   class MockResponse
