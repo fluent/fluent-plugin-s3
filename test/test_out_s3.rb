@@ -871,6 +871,36 @@ EOC
     FileUtils.rm_rf(buffer_path) if buffer_path
   end
 
+  def test_write_uploads_object_to_s3
+    d = create_time_sliced_driver
+
+    uploaded = nil
+    client = Aws::S3::Client.new(stub_responses: true, region: "us-east-1")
+    client.stub_responses(:head_object, { status_code: 404, headers: {}, body: "" })
+    client.stub_responses(:put_object, lambda { |context|
+      body = context.params[:body]
+      uploaded = body.respond_to?(:read) ? body.read : body.to_s
+      {}
+    })
+    stub(Aws::S3::Client).new(anything).at_least(0) { client }
+
+    time = event_time("2011-01-02 13:14:15 UTC")
+    d.run(default_tag: "test") do
+      d.feed(time, {"a"=>1})
+      d.feed(time, {"a"=>2})
+    end
+
+    put_requests = client.api_requests.select { |req| req[:operation_name] == :put_object }
+    assert_equal 1, put_requests.size, "expected exactly one put_object request"
+    put = put_requests.first
+    assert_equal "test_bucket", put[:params][:bucket]
+    assert_equal "log/events/ts=20110102-13/events_0-#{Socket.gethostname}.gz", put[:params][:key]
+    assert_not_nil uploaded, "expected the object body to be read during put_object"
+    assert_equal %[2011-01-02T13:14:15Z\ttest\t{"a":1}\n] +
+                 %[2011-01-02T13:14:15Z\ttest\t{"a":2}\n],
+                 Zlib::GzipReader.zcat(StringIO.new(uploaded))
+  end
+
   class MockResponse
     attr_reader :data
 
