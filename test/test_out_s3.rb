@@ -761,6 +761,63 @@ EOC
     end
   end
 
+  # With -o, lzop copies the time and the mode of the input file. If this fails,
+  # it exits with 2 although the output file is correct
+  FAKE_LZOP = <<'EOC'
+#!/bin/sh
+output=
+stdout=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) output=$2; shift ;;
+    -c) stdout=1 ;;
+    -*) ;;
+    *) input=$1 ;;
+  esac
+  shift
+done
+if [ -n "$output" ]; then
+  { echo "fake lzo"; cat "$input"; } > "$output"
+  exit 2
+fi
+if [ -n "$stdout" ]; then
+  echo "fake lzo"
+  cat "$input"
+fi
+EOC
+
+  def test_write_with_lzop_which_cannot_copy_time_and_mode
+    omit "The fake lzop is a shell script" if Fluent.windows?
+
+    original_path = ENV["PATH"]
+    bin_dir = Dir.mktmpdir
+    File.write(File.join(bin_dir, "lzop"), FAKE_LZOP)
+    File.chmod(0755, File.join(bin_dir, "lzop"))
+    ENV["PATH"] = [bin_dir, original_path].join(File::PATH_SEPARATOR)
+
+    # The temporary file is removed after the upload, so read it during the upload
+    bodies = []
+    client = Aws::S3::Client.new(stub_responses: true, region: "us-east-1")
+    client.stub_responses(:put_object, ->(context) {
+      bodies << context.params[:body].read
+      {}
+    })
+    stub(Aws::S3::Client).new(anything) { client }
+
+    config = CONFIG_TIME_SLICE.gsub(/check_object true/, "check_object false\n")
+    config = config.gsub(/check_bucket true/, "check_bucket false\n")
+    d = create_time_sliced_driver(config + "store_as lzo\n")
+    time = event_time("2011-01-02 13:14:15 UTC")
+    d.run(default_tag: "test") do
+      d.feed(time, {"a"=>1})
+    end
+
+    assert_equal [%[fake lzo\n2011-01-02T13:14:15Z\ttest\t{"a":1}\n]], bodies
+  ensure
+    ENV["PATH"] = original_path if original_path
+    FileUtils.rm_rf(bin_dir) if bin_dir
+  end
+
   data("gzip" => :gzip, "zstd" => :zstd)
   def test_compress_by_parquet_with_compressed_file_buffer(buffer_compress)
     pend "This test require Fluentd 1.19.0 or later which supports zstd buffer compressed." if buffer_compress == :zstd && Gem::Version.new(Fluent::VERSION) < Gem::Version.new('1.19.0')
