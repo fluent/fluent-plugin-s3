@@ -438,6 +438,12 @@ module Fluent::Plugin
 
       private
 
+      # Escape a path for the command line which is given to the shell.
+      # cmd.exe does not know the backslash escapes of Shellwords.
+      def escape_path(path)
+        Fluent.windows? ? %["#{path}"] : Shellwords.escape(path)
+      end
+
       def check_command(command, algo = nil)
         require 'open3'
 
@@ -462,7 +468,7 @@ module Fluent::Plugin
 
         out = ''
         begin
-          Open3.popen3("#{command} #{path}") do |stdin, stdout, stderr, wait_thr|
+          Open3.popen3("#{command} #{escape_path(path)}") do |stdin, stdout, stderr, wait_thr|
             stdin.close
             while (chunk = stdout.read(BYTES_TO_READ))
               out << chunk

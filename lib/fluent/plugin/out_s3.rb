@@ -636,6 +636,12 @@ module Fluent::Plugin
         !@buffer_compressed_type.nil? && @buffer_compressed_type != :text
       end
 
+      # Escape a path for the command line which is given to the shell.
+      # cmd.exe does not know the backslash escapes of Shellwords.
+      def escape_path(path)
+        Fluent.windows? ? %["#{path}"] : Shellwords.escape(path)
+      end
+
       def check_command(command, algo = nil)
         require 'open3'
 

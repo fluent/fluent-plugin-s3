@@ -995,6 +995,52 @@ EOS
     assert_true(warn_logs(d).any? { |log| log.include?("Skipping SQS message") })
   end
 
+  # It fails when the path of the input file is split into several arguments
+  FAKE_EXTRACT_COMMAND = <<'EOC'
+#!/bin/sh
+[ "$#" -eq 2 ] || exit 1
+echo "$1"
+cat "$2"
+EOC
+
+  data(
+    "gzip_command" => ["gzip_command", "gzip"],
+    "lzma2" => ["lzma2", "xz"],
+    "lzo" => ["lzo", "lzop"],
+  )
+  def test_extract_with_command_when_path_has_special_characters(data)
+    omit "The fake command is a shell script" if Fluent.windows?
+
+    store_type, command = data
+    original_path = ENV["PATH"]
+    original_tmpdir = ENV["TMPDIR"]
+    root_dir = Dir.mktmpdir
+    bin_dir = File.join(root_dir, "bin")
+    tmp_dir = File.join(root_dir, %q[it's a "tmp" $dir])
+    FileUtils.mkdir([bin_dir, tmp_dir])
+    File.write(File.join(bin_dir, command), FAKE_EXTRACT_COMMAND)
+    File.chmod(0755, File.join(bin_dir, command))
+    ENV["PATH"] = [bin_dir, original_path].join(File::PATH_SEPARATOR)
+    ENV["TMPDIR"] = tmp_dir
+
+    setup_mocks
+    stub_s3_object
+    # The shell still has to expand command_parameter
+    d = create_driver(POLL_CONFIG.sub("store_as text", "store_as #{store_type}\ncommand_parameter -$((4 + 5))"))
+
+    message = Struct::StubMessage.new(1, 1, notification("test_key"))
+    deleted = poll_once(d, message)
+    d.run(expect_emits: 1, timeout: 5)
+
+    assert_equal([{ "message" => "-9\n" }, { "message" => "aaa" }], d.events.map { |_tag, _time, record| record })
+    assert_equal([message], deleted)
+    assert_equal([], warn_logs(d))
+  ensure
+    ENV["PATH"] = original_path if original_path
+    ENV["TMPDIR"] = original_tmpdir if original_path
+    FileUtils.rm_rf(root_dir) if root_dir
+  end
+
   def test_object_over_the_decompression_limit_is_deleted
     setup_mocks
     stub_s3_object(payload: gzipped("a" * 100))
