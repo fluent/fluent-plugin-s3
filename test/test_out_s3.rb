@@ -776,12 +776,11 @@ EOC
   end
 
   def test_write_uploads_object_to_s3
-    config = CONFIG_TIME_SLICE.gsub(/check_object true/, "check_object false\n")
-    config = config.gsub(/check_bucket true/, "check_bucket false\n")
-    d = create_time_sliced_driver(config)
+    d = create_time_sliced_driver
 
     uploaded = nil
     client = Aws::S3::Client.new(stub_responses: true, region: "us-east-1")
+    client.stub_responses(:head_object, { status_code: 404, headers: {}, body: "" })
     client.stub_responses(:put_object, lambda { |context|
       body = context.params[:body]
       uploaded = body.respond_to?(:read) ? body.read : body.to_s
@@ -795,10 +794,11 @@ EOC
       d.feed(time, {"a"=>2})
     end
 
-    put = client.api_requests.find { |req| req[:operation_name] == :put_object }
-    assert_not_nil put, "expected a put_object request"
+    put_requests = client.api_requests.select { |req| req[:operation_name] == :put_object }
+    assert_equal 1, put_requests.size, "expected exactly one put_object request"
+    put = put_requests.first
     assert_equal "test_bucket", put[:params][:bucket]
-    assert_equal "log/events/ts=20110102-13/events_-#{Socket.gethostname}.gz", put[:params][:key]
+    assert_equal "log/events/ts=20110102-13/events_0-#{Socket.gethostname}.gz", put[:params][:key]
     assert_not_nil uploaded, "expected the object body to be read during put_object"
     assert_equal %[2011-01-02T13:14:15Z\ttest\t{"a":1}\n] +
                  %[2011-01-02T13:14:15Z\ttest\t{"a":2}\n],
