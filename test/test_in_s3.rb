@@ -1041,6 +1041,53 @@ EOC
     FileUtils.rm_rf(root_dir) if root_dir
   end
 
+  data(
+    "killed" => false,
+    "removed after the start" => true,
+  )
+  def test_command_that_is_killed_or_missing_keeps_the_message_for_redelivery(removed)
+    omit "The fake command is a shell script" if Fluent.windows?
+
+    original_path = ENV["PATH"]
+    original_tmpdir = ENV["TMPDIR"]
+    root_dir = Dir.mktmpdir
+    bin_dir = File.join(root_dir, "bin")
+    tmp_dir = File.join(root_dir, "a b")
+    FileUtils.mkdir([bin_dir, tmp_dir])
+    command = File.join(bin_dir, "xz")
+    File.write(command, %Q(#!/bin/sh\n[ "$1" = "-V" ] || kill -KILL $$\n))
+    File.chmod(0755, command)
+    # Only bin_dir, so that a real xz is not found
+    ENV["PATH"] = bin_dir
+    ENV["TMPDIR"] = tmp_dir
+
+    setup_mocks
+    stub_s3_object
+    d = create_driver(POLL_CONFIG.sub("store_as text", "store_as lzma2"))
+    File.delete(command) if removed
+
+    message = Struct::StubMessage.new(1, 1, notification("test_key"))
+    deleted = poll_once(d, message)
+    d.run {}
+
+    assert_equal([], deleted)
+    assert_equal([], d.events)
+    assert_true(warn_logs(d).any? { |log| log.include?("Failed to handle SQS message") && log.include?("Failed to extract with the xz command") })
+  ensure
+    ENV["PATH"] = original_path if original_path
+    ENV["TMPDIR"] = original_tmpdir if original_path
+    FileUtils.rm_rf(root_dir) if root_dir
+  end
+
+  def test_escape_path_with_invalid_bytes
+    omit "Only double quotes are added on Windows" if Fluent.windows?
+
+    escaped = Fluent::Plugin::S3Input::Extractor.new(log: nil).__send__(:escape_path, "/tmp/a\xFF b")
+
+    # command_parameter can have non-ASCII characters
+    assert_equal("xz \u3042 /tmp/a\\\xFF\\ b", "xz \u3042 #{escaped}")
+  end
+
   def test_object_over_the_decompression_limit_is_deleted
     setup_mocks
     stub_s3_object(payload: gzipped("a" * 100))

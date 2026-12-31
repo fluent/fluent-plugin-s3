@@ -882,6 +882,15 @@ EOC
     FileUtils.rm_rf(root_dir) if root_dir
   end
 
+  def test_escape_path_with_invalid_bytes
+    omit "Only double quotes are added on Windows" if Fluent.windows?
+
+    escaped = Fluent::Plugin::S3Output::Compressor.new(log: nil).__send__(:escape_path, "/tmp/a\xFF b")
+
+    # command_parameter can have non-ASCII characters
+    assert_equal("xz \u3042 /tmp/a\\\xFF\\ b", "xz \u3042 #{escaped}")
+  end
+
   data("gzip" => :gzip, "zstd" => :zstd)
   def test_compress_by_parquet_with_compressed_file_buffer(buffer_compress)
     pend "This test require Fluentd 1.19.0 or later which supports zstd buffer compressed." if buffer_compress == :zstd && Gem::Version.new(Fluent::VERSION) < Gem::Version.new('1.19.0')

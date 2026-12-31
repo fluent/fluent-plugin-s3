@@ -441,7 +441,11 @@ module Fluent::Plugin
       # Escape a path for the command line which is given to the shell.
       # cmd.exe does not know the backslash escapes of Shellwords.
       def escape_path(path)
-        Fluent.windows? ? %["#{path}"] : Shellwords.escape(path)
+        return %["#{path}"] if Fluent.windows?
+        return Shellwords.escape(path) if path.valid_encoding?
+
+        # Shellwords.escape raises an ArgumentError for invalid bytes
+        Shellwords.escape(path.b).force_encoding(path.encoding)
       end
 
       def check_command(command, algo = nil)
@@ -481,9 +485,10 @@ module Fluent::Plugin
             status = wait_thr.value
             if status.success?
               out
-            elsif status.signaled?
-              # not a CommandError: a signal comes from outside the data, so a retry may succeed
-              raise "Command #{command} was terminated by signal #{status.termsig}"
+            elsif status.signaled? || status.exitstatus >= 126
+              # not a CommandError: a retry may succeed.
+              # The shell reports a signal as 128 + n, and a command it cannot run as 126 or 127.
+              raise "Command #{command} was terminated abnormally: #{status}"
             else
               stderr_tail = stderr.read.strip[0, 200]
               reason = stderr_tail.empty? ? "" : ": #{stderr_tail}"

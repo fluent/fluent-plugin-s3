@@ -639,7 +639,11 @@ module Fluent::Plugin
       # Escape a path for the command line which is given to the shell.
       # cmd.exe does not know the backslash escapes of Shellwords.
       def escape_path(path)
-        Fluent.windows? ? %["#{path}"] : Shellwords.escape(path)
+        return %["#{path}"] if Fluent.windows?
+        return Shellwords.escape(path) if path.valid_encoding?
+
+        # Shellwords.escape raises an ArgumentError for invalid bytes
+        Shellwords.escape(path.b).force_encoding(path.encoding)
       end
 
       def check_command(command, algo = nil)
