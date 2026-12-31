@@ -470,9 +470,17 @@ module Fluent::Plugin
                  temp.path
                end
 
+        # Like Ruby, use the shell only for a command with one of these characters.
+        # The path does not count, because a shell can add one more process.
+        args = if Fluent.windows? || command.match?(/[|&;<>()$`\\"'{}\[\]*?~\n#]/)
+                 ["#{command} #{escape_path(path)}"]
+               else
+                 command.split(/[ \t]+/) << path
+               end
+
         out = ''
         begin
-          Open3.popen3("#{command} #{escape_path(path)}") do |stdin, stdout, stderr, wait_thr|
+          Open3.popen3(*args) do |stdin, stdout, stderr, wait_thr|
             stdin.close
             while (chunk = stdout.read(BYTES_TO_READ))
               out << chunk

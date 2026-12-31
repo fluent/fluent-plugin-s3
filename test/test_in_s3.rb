@@ -1041,13 +1041,58 @@ EOC
     FileUtils.rm_rf(root_dir) if root_dir
   end
 
+  # It prints the parent process when the last argument is the downloaded object
+  FAKE_PPID_COMMAND = <<'EOC'
+#!/bin/sh
+[ "$1" = "-V" ] && exit
+for path; do :; done
+[ -f "$path" ] && echo $PPID
+EOC
+
   data(
-    "killed" => false,
-    "removed after the start" => true,
+    "default command_parameter" => "",
+    "several options" => "command_parameter -qdc --memlimit-decompress=50%",
   )
-  def test_command_that_is_killed_or_missing_keeps_the_message_for_redelivery(removed)
+  def test_extract_with_command_starts_the_command_without_a_shell(command_parameter)
     omit "The fake command is a shell script" if Fluent.windows?
 
+    original_path = ENV["PATH"]
+    original_tmpdir = ENV["TMPDIR"]
+    root_dir = Dir.mktmpdir
+    bin_dir = File.join(root_dir, "bin")
+    tmp_dir = File.join(root_dir, "a b")
+    FileUtils.mkdir([bin_dir, tmp_dir])
+    File.write(File.join(bin_dir, "xz"), FAKE_PPID_COMMAND)
+    File.chmod(0755, File.join(bin_dir, "xz"))
+    ENV["PATH"] = [bin_dir, original_path].join(File::PATH_SEPARATOR)
+    ENV["TMPDIR"] = tmp_dir
+
+    setup_mocks
+    stub_s3_object
+    d = create_driver(POLL_CONFIG.sub("store_as text", "store_as lzma2\n#{command_parameter}"))
+
+    message = Struct::StubMessage.new(1, 1, notification("test_key"))
+    deleted = poll_once(d, message)
+    d.run(expect_emits: 1, timeout: 5)
+
+    assert_equal([{ "message" => "#{Process.pid}\n" }], d.events.map { |_tag, _time, record| record })
+    assert_equal([message], deleted)
+  ensure
+    ENV["PATH"] = original_path if original_path
+    ENV["TMPDIR"] = original_tmpdir if original_path
+    FileUtils.rm_rf(root_dir) if root_dir
+  end
+
+  data(
+    "killed" => [false, ""],
+    "removed after the start" => [true, ""],
+    "killed in a shell" => [false, "command_parameter -qdc 2>/dev/null"],
+    "removed after the start, with a shell" => [true, "command_parameter -qdc 2>/dev/null"],
+  )
+  def test_command_that_is_killed_or_missing_keeps_the_message_for_redelivery(data)
+    omit "The fake command is a shell script" if Fluent.windows?
+
+    removed, command_parameter = data
     original_path = ENV["PATH"]
     original_tmpdir = ENV["TMPDIR"]
     root_dir = Dir.mktmpdir
@@ -1063,7 +1108,7 @@ EOC
 
     setup_mocks
     stub_s3_object
-    d = create_driver(POLL_CONFIG.sub("store_as text", "store_as lzma2"))
+    d = create_driver(POLL_CONFIG.sub("store_as text", "store_as lzma2\n#{command_parameter}"))
     File.delete(command) if removed
 
     message = Struct::StubMessage.new(1, 1, notification("test_key"))
