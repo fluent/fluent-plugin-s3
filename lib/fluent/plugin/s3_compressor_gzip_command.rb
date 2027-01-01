@@ -35,7 +35,7 @@ module Fluent::Plugin
                  w.path
                end
 
-        res = system "gzip #{@command_parameter} -c #{path} > #{tmp.path}"
+        res = system "gzip #{@command_parameter} -c #{escape_path(path)} > #{escape_path(tmp.path)}"
         unless res
           log.warn "failed to execute gzip command. Fallback to GzipWriter. status = #{$?}"
           begin

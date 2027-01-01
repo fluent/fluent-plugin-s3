@@ -438,6 +438,16 @@ module Fluent::Plugin
 
       private
 
+      # Escape a path for the command line which is given to the shell.
+      # cmd.exe does not know the backslash escapes of Shellwords.
+      def escape_path(path)
+        return %["#{path}"] if Fluent.windows?
+        return Shellwords.escape(path) if path.valid_encoding?
+
+        # Shellwords.escape raises an ArgumentError for invalid bytes
+        Shellwords.escape(path.b).force_encoding(path.encoding)
+      end
+
       def check_command(command, algo = nil)
         require 'open3'
 
@@ -460,9 +470,17 @@ module Fluent::Plugin
                  temp.path
                end
 
+        # Like Ruby, use the shell only for a command with one of these characters.
+        # The path does not count, because a shell can add one more process.
+        args = if Fluent.windows? || command.match?(/[|&;<>()$`\\"'{}\[\]*?~\n#]/)
+                 ["#{command} #{escape_path(path)}"]
+               else
+                 command.split(/[ \t]+/) << path
+               end
+
         out = ''
         begin
-          Open3.popen3("#{command} #{path}") do |stdin, stdout, stderr, wait_thr|
+          Open3.popen3(*args) do |stdin, stdout, stderr, wait_thr|
             stdin.close
             while (chunk = stdout.read(BYTES_TO_READ))
               out << chunk
@@ -475,9 +493,10 @@ module Fluent::Plugin
             status = wait_thr.value
             if status.success?
               out
-            elsif status.signaled?
-              # not a CommandError: a signal comes from outside the data, so a retry may succeed
-              raise "Command #{command} was terminated by signal #{status.termsig}"
+            elsif status.signaled? || status.exitstatus >= 126
+              # not a CommandError: a retry may succeed.
+              # The shell reports a signal as 128 + n, and a command it cannot run as 126 or 127.
+              raise "Command #{command} was terminated abnormally: #{status}"
             else
               stderr_tail = stderr.read.strip[0, 200]
               reason = stderr_tail.empty? ? "" : ": #{stderr_tail}"

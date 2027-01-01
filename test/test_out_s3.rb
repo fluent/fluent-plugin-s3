@@ -818,6 +818,79 @@ EOC
     FileUtils.rm_rf(bin_dir) if bin_dir
   end
 
+  # It fails when the path of the input file is split into several arguments
+  FAKE_COMPRESS_COMMAND = <<'EOC'
+#!/bin/sh
+[ "$#" -eq 3 ] || exit 1
+echo "$1 $2"
+cat "$3"
+EOC
+
+  data(
+    "gzip_command with a memory buffer" => ["gzip_command", "gzip", "memory"],
+    "gzip_command with a file buffer" => ["gzip_command", "gzip", "file"],
+    "lzma2" => ["lzma2", "xz", "memory"],
+    "lzo" => ["lzo", "lzop", "memory"]
+  )
+  def test_compress_with_command_when_path_has_special_characters(data)
+    omit "The fake command is a shell script" if Fluent.windows?
+
+    store_as, command, buffer_type = data
+    original_path = ENV["PATH"]
+    original_tmpdir = ENV["TMPDIR"]
+    root_dir = Dir.mktmpdir
+    bin_dir = File.join(root_dir, "bin")
+    tmp_dir = File.join(root_dir, %q[it's a "tmp" $dir])
+    FileUtils.mkdir([bin_dir, tmp_dir])
+    File.write(File.join(bin_dir, command), FAKE_COMPRESS_COMMAND)
+    File.chmod(0755, File.join(bin_dir, command))
+    ENV["PATH"] = [bin_dir, original_path].join(File::PATH_SEPARATOR)
+    ENV["TMPDIR"] = tmp_dir
+
+    # The temporary file is removed after the upload, so read it during the upload
+    bodies = []
+    client = Aws::S3::Client.new(stub_responses: true, region: "us-east-1")
+    client.stub_responses(:put_object, ->(context) {
+      bodies << context.params[:body].read
+      {}
+    })
+    stub(Aws::S3::Client).new(anything) { client }
+
+    config = CONFIG_TIME_SLICE.gsub(/check_object true/, "check_object false\n")
+    config = config.gsub(/check_bucket true/, "check_bucket false\n")
+    config = config.gsub(/buffer_type memory/, "")
+    # The shell still has to expand command_parameter
+    d = create_time_sliced_driver(config + <<~EOF)
+      store_as #{store_as}
+      command_parameter -$((4 + 5))
+      <buffer tag,time>
+        @type #{buffer_type}
+        #{"path #{tmp_dir}/buffer" if buffer_type == "file"}
+        timekey 3600
+        timekey_use_utc true
+      </buffer>
+    EOF
+    time = event_time("2011-01-02 13:14:15 UTC")
+    d.run(default_tag: "test") do
+      d.feed(time, {"a"=>1})
+    end
+
+    assert_equal [%[-9 -c\n2011-01-02T13:14:15Z\ttest\t{"a":1}\n]], bodies
+  ensure
+    ENV["PATH"] = original_path if original_path
+    ENV["TMPDIR"] = original_tmpdir if original_path
+    FileUtils.rm_rf(root_dir) if root_dir
+  end
+
+  def test_escape_path_with_invalid_bytes
+    omit "Only double quotes are added on Windows" if Fluent.windows?
+
+    escaped = Fluent::Plugin::S3Output::Compressor.new(log: nil).__send__(:escape_path, "/tmp/a\xFF b")
+
+    # command_parameter can have non-ASCII characters
+    assert_equal("xz \u3042 /tmp/a\\\xFF\\ b", "xz \u3042 #{escaped}")
+  end
+
   data("gzip" => :gzip, "zstd" => :zstd)
   def test_compress_by_parquet_with_compressed_file_buffer(buffer_compress)
     pend "This test require Fluentd 1.19.0 or later which supports zstd buffer compressed." if buffer_compress == :zstd && Gem::Version.new(Fluent::VERSION) < Gem::Version.new('1.19.0')

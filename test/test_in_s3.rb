@@ -995,6 +995,144 @@ EOS
     assert_true(warn_logs(d).any? { |log| log.include?("Skipping SQS message") })
   end
 
+  # It fails when the path of the input file is split into several arguments
+  FAKE_EXTRACT_COMMAND = <<'EOC'
+#!/bin/sh
+[ "$#" -eq 2 ] || exit 1
+echo "$1"
+cat "$2"
+EOC
+
+  data(
+    "gzip_command" => ["gzip_command", "gzip"],
+    "lzma2" => ["lzma2", "xz"],
+    "lzo" => ["lzo", "lzop"],
+  )
+  def test_extract_with_command_when_path_has_special_characters(data)
+    omit "The fake command is a shell script" if Fluent.windows?
+
+    store_type, command = data
+    original_path = ENV["PATH"]
+    original_tmpdir = ENV["TMPDIR"]
+    root_dir = Dir.mktmpdir
+    bin_dir = File.join(root_dir, "bin")
+    tmp_dir = File.join(root_dir, %q[it's a "tmp" $dir])
+    FileUtils.mkdir([bin_dir, tmp_dir])
+    File.write(File.join(bin_dir, command), FAKE_EXTRACT_COMMAND)
+    File.chmod(0755, File.join(bin_dir, command))
+    ENV["PATH"] = [bin_dir, original_path].join(File::PATH_SEPARATOR)
+    ENV["TMPDIR"] = tmp_dir
+
+    setup_mocks
+    stub_s3_object
+    # The shell still has to expand command_parameter
+    d = create_driver(POLL_CONFIG.sub("store_as text", "store_as #{store_type}\ncommand_parameter -$((4 + 5))"))
+
+    message = Struct::StubMessage.new(1, 1, notification("test_key"))
+    deleted = poll_once(d, message)
+    d.run(expect_emits: 1, timeout: 5)
+
+    assert_equal([{ "message" => "-9\n" }, { "message" => "aaa" }], d.events.map { |_tag, _time, record| record })
+    assert_equal([message], deleted)
+    assert_equal([], warn_logs(d))
+  ensure
+    ENV["PATH"] = original_path if original_path
+    ENV["TMPDIR"] = original_tmpdir if original_path
+    FileUtils.rm_rf(root_dir) if root_dir
+  end
+
+  # It prints the parent process when the last argument is the downloaded object
+  FAKE_PPID_COMMAND = <<'EOC'
+#!/bin/sh
+[ "$1" = "-V" ] && exit
+for path; do :; done
+[ -f "$path" ] && echo $PPID
+EOC
+
+  data(
+    "default command_parameter" => "",
+    "several options" => "command_parameter -qdc --memlimit-decompress=50%",
+  )
+  def test_extract_with_command_starts_the_command_without_a_shell(command_parameter)
+    omit "The fake command is a shell script" if Fluent.windows?
+
+    original_path = ENV["PATH"]
+    original_tmpdir = ENV["TMPDIR"]
+    root_dir = Dir.mktmpdir
+    bin_dir = File.join(root_dir, "bin")
+    tmp_dir = File.join(root_dir, "a b")
+    FileUtils.mkdir([bin_dir, tmp_dir])
+    File.write(File.join(bin_dir, "xz"), FAKE_PPID_COMMAND)
+    File.chmod(0755, File.join(bin_dir, "xz"))
+    ENV["PATH"] = [bin_dir, original_path].join(File::PATH_SEPARATOR)
+    ENV["TMPDIR"] = tmp_dir
+
+    setup_mocks
+    stub_s3_object
+    d = create_driver(POLL_CONFIG.sub("store_as text", "store_as lzma2\n#{command_parameter}"))
+
+    message = Struct::StubMessage.new(1, 1, notification("test_key"))
+    deleted = poll_once(d, message)
+    d.run(expect_emits: 1, timeout: 5)
+
+    assert_equal([{ "message" => "#{Process.pid}\n" }], d.events.map { |_tag, _time, record| record })
+    assert_equal([message], deleted)
+  ensure
+    ENV["PATH"] = original_path if original_path
+    ENV["TMPDIR"] = original_tmpdir if original_path
+    FileUtils.rm_rf(root_dir) if root_dir
+  end
+
+  data(
+    "killed" => [false, ""],
+    "removed after the start" => [true, ""],
+    "killed in a shell" => [false, "command_parameter -qdc 2>/dev/null"],
+    "removed after the start, with a shell" => [true, "command_parameter -qdc 2>/dev/null"],
+  )
+  def test_command_that_is_killed_or_missing_keeps_the_message_for_redelivery(data)
+    omit "The fake command is a shell script" if Fluent.windows?
+
+    removed, command_parameter = data
+    original_path = ENV["PATH"]
+    original_tmpdir = ENV["TMPDIR"]
+    root_dir = Dir.mktmpdir
+    bin_dir = File.join(root_dir, "bin")
+    tmp_dir = File.join(root_dir, "a b")
+    FileUtils.mkdir([bin_dir, tmp_dir])
+    command = File.join(bin_dir, "xz")
+    File.write(command, %Q(#!/bin/sh\n[ "$1" = "-V" ] || kill -KILL $$\n))
+    File.chmod(0755, command)
+    # Only bin_dir, so that a real xz is not found
+    ENV["PATH"] = bin_dir
+    ENV["TMPDIR"] = tmp_dir
+
+    setup_mocks
+    stub_s3_object
+    d = create_driver(POLL_CONFIG.sub("store_as text", "store_as lzma2\n#{command_parameter}"))
+    File.delete(command) if removed
+
+    message = Struct::StubMessage.new(1, 1, notification("test_key"))
+    deleted = poll_once(d, message)
+    d.run {}
+
+    assert_equal([], deleted)
+    assert_equal([], d.events)
+    assert_true(warn_logs(d).any? { |log| log.include?("Failed to handle SQS message") && log.include?("Failed to extract with the xz command") })
+  ensure
+    ENV["PATH"] = original_path if original_path
+    ENV["TMPDIR"] = original_tmpdir if original_path
+    FileUtils.rm_rf(root_dir) if root_dir
+  end
+
+  def test_escape_path_with_invalid_bytes
+    omit "Only double quotes are added on Windows" if Fluent.windows?
+
+    escaped = Fluent::Plugin::S3Input::Extractor.new(log: nil).__send__(:escape_path, "/tmp/a\xFF b")
+
+    # command_parameter can have non-ASCII characters
+    assert_equal("xz \u3042 /tmp/a\\\xFF\\ b", "xz \u3042 #{escaped}")
+  end
+
   def test_object_over_the_decompression_limit_is_deleted
     setup_mocks
     stub_s3_object(payload: gzipped("a" * 100))
